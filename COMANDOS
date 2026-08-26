@@ -1,2 +1,5 @@
 uvicorn app.main:app --reload
 python -m http.server 5500
+
+docker compose up -d --build
+http://localhost
