@@ -1,0 +1,1398 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="UTF-8" />
+<title>CRM Cripto — Portafolio</title>
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<script src="https://unpkg.com/react@18.3.1/umd/react.production.min.js" crossorigin></script>
+<script src="https://unpkg.com/react-dom@18.3.1/umd/react-dom.production.min.js" crossorigin></script>
+<script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.4/dist/chart.umd.min.js" crossorigin></script>
+<script src="https://cdn.tailwindcss.com"></script>
+<style>
+  body { font-family: 'Inter', system-ui, sans-serif; background:#0b0f19; }
+  ::-webkit-scrollbar{width:8px;height:8px;} ::-webkit-scrollbar-thumb{background:#2a3348;border-radius:8px;}
+  .glow-green{ box-shadow: 0 0 0 1px rgba(34,197,94,.25); }
+  .glow-red{ box-shadow: 0 0 0 1px rgba(239,68,68,.25); }
+  .hide-scrollbar::-webkit-scrollbar { display: none; }
+  .hide-scrollbar { -ms-overflow-style: none; scrollbar-width: none; }
+</style>
+</head>
+<body class="text-slate-100">
+<div id="root"></div>
+
+<script>
+const {
+  useState,
+  useEffect,
+  useRef,
+  useMemo
+} = React;
+
+// ================== CONFIG ==================
+const API = "http://127.0.0.1:8000/api";
+
+// ================== HELPERS ==================
+const fmtUsd = n => n === undefined || n === null ? "$0.00" : n.toLocaleString("en-US", {
+  style: "currency",
+  currency: "USD",
+  maximumFractionDigits: 2
+});
+const fmtNum = (n, d = 8) => n === undefined || n === null ? "0" : Number(n).toLocaleString("en-US", {
+  maximumFractionDigits: d
+});
+const fmtPct = n => n === undefined || n === null ? "0.00%" : `${n >= 0 ? "+" : ""}${Number(n).toFixed(2)}%`;
+const cls = (...xs) => xs.filter(Boolean).join(" ");
+
+// ---- Formato venezolano (punto = miles, coma = decimales), usado en el modulo Bicicleta ----
+// Trunca hacia abajo (no redondea) para que coincida siempre con el valor real, igual
+// que el resto del sistema (no se "inventan" centavos de mas por redondeo).
+const truncarDecimales = (n, decimales) => {
+  if (n === undefined || n === null || !isFinite(n)) return 0;
+  const factor = Math.pow(10, decimales);
+  return Math.trunc(n * factor) / factor;
+};
+// Bolivares: se muestran agrupados de a miles con punto (ej. 21.589), sin forzar decimales.
+const fmtBs = n => n === undefined || n === null ? "0" : new Intl.NumberFormat("es-VE", {
+  maximumFractionDigits: 2
+}).format(truncarDecimales(Number(n), 2));
+// Dolares (Bicicleta): siempre 2 decimales despues de la coma (ej. 27,85).
+const fmtUsdVE = n => n === undefined || n === null ? "0,00" : new Intl.NumberFormat("es-VE", {
+  minimumFractionDigits: 2,
+  maximumFractionDigits: 2
+}).format(truncarDecimales(Number(n), 2));
+// Convierte texto escrito en formato venezolano (punto = miles, coma = decimales) a numero JS real.
+// Ej: "155.067" -> 155067   |   "775,33" -> 775.33   |   "21.589,50" -> 21589.5
+const parseVE = texto => {
+  if (texto === undefined || texto === null || texto === "") return 0;
+  const limpio = String(texto).trim().replace(/\./g, "").replace(",", ".");
+  const n = parseFloat(limpio);
+  return isNaN(n) ? 0 : n;
+};
+async function api(path, opts) {
+  const res = await fetch(`${API}${path}`, {
+    headers: opts && opts.body && !(opts.body instanceof FormData) ? {
+      "Content-Type": "application/json"
+    } : undefined,
+    ...opts
+  });
+  if (!res.ok) {
+    const t = await res.text();
+    throw new Error(t || res.statusText);
+  }
+  return res.json();
+}
+
+// ================== ICONOS (inline SVG, sin dependencias) ==================
+const Icon = {
+  wallet: p => /*#__PURE__*/React.createElement("svg", {
+    xmlns: "http://www.w3.org/2000/svg",
+    viewBox: "0 0 24 24",
+    fill: "none",
+    stroke: "currentColor",
+    strokeWidth: "2",
+    ...p
+  }, /*#__PURE__*/React.createElement("path", {
+    d: "M21 12V7H5a2 2 0 0 1 0-4h14v4"
+  }), /*#__PURE__*/React.createElement("path", {
+    d: "M3 5v14a2 2 0 0 0 2 2h16v-5"
+  }), /*#__PURE__*/React.createElement("path", {
+    d: "M18 12a2 2 0 0 0 0 4h4v-4Z"
+  })),
+  up: p => /*#__PURE__*/React.createElement("svg", {
+    xmlns: "http://www.w3.org/2000/svg",
+    viewBox: "0 0 24 24",
+    fill: "none",
+    stroke: "currentColor",
+    strokeWidth: "2",
+    ...p
+  }, /*#__PURE__*/React.createElement("polyline", {
+    points: "22 7 13.5 15.5 8.5 10.5 2 17"
+  }), /*#__PURE__*/React.createElement("polyline", {
+    points: "16 7 22 7 22 13"
+  })),
+  down: p => /*#__PURE__*/React.createElement("svg", {
+    xmlns: "http://www.w3.org/2000/svg",
+    viewBox: "0 0 24 24",
+    fill: "none",
+    stroke: "currentColor",
+    strokeWidth: "2",
+    ...p
+  }, /*#__PURE__*/React.createElement("polyline", {
+    points: "22 17 13.5 8.5 8.5 13.5 2 7"
+  }), /*#__PURE__*/React.createElement("polyline", {
+    points: "16 17 22 17 22 11"
+  })),
+  coins: p => /*#__PURE__*/React.createElement("svg", {
+    xmlns: "http://www.w3.org/2000/svg",
+    viewBox: "0 0 24 24",
+    fill: "none",
+    stroke: "currentColor",
+    strokeWidth: "2",
+    ...p
+  }, /*#__PURE__*/React.createElement("circle", {
+    cx: "8",
+    cy: "8",
+    r: "6"
+  }), /*#__PURE__*/React.createElement("path", {
+    d: "M18.09 10.37A6 6 0 1 1 10.34 18"
+  }), /*#__PURE__*/React.createElement("path", {
+    d: "M7 6h1v4"
+  }), /*#__PURE__*/React.createElement("path", {
+    d: "m16.71 13.88.7.71-2.82 2.82"
+  })),
+  plus: p => /*#__PURE__*/React.createElement("svg", {
+    xmlns: "http://www.w3.org/2000/svg",
+    viewBox: "0 0 24 24",
+    fill: "none",
+    stroke: "currentColor",
+    strokeWidth: "2",
+    ...p
+  }, /*#__PURE__*/React.createElement("path", {
+    d: "M5 12h14M12 5v14"
+  })),
+  upload: p => /*#__PURE__*/React.createElement("svg", {
+    xmlns: "http://www.w3.org/2000/svg",
+    viewBox: "0 0 24 24",
+    fill: "none",
+    stroke: "currentColor",
+    strokeWidth: "2",
+    ...p
+  }, /*#__PURE__*/React.createElement("path", {
+    d: "M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"
+  }), /*#__PURE__*/React.createElement("polyline", {
+    points: "17 8 12 3 7 8"
+  }), /*#__PURE__*/React.createElement("line", {
+    x1: "12",
+    y1: "3",
+    x2: "12",
+    y2: "15"
+  })),
+  chart: p => /*#__PURE__*/React.createElement("svg", {
+    xmlns: "http://www.w3.org/2000/svg",
+    viewBox: "0 0 24 24",
+    fill: "none",
+    stroke: "currentColor",
+    strokeWidth: "2",
+    ...p
+  }, /*#__PURE__*/React.createElement("path", {
+    d: "M3 3v18h18"
+  }), /*#__PURE__*/React.createElement("path", {
+    d: "m19 9-5 5-4-4-3 3"
+  })),
+  list: p => /*#__PURE__*/React.createElement("svg", {
+    xmlns: "http://www.w3.org/2000/svg",
+    viewBox: "0 0 24 24",
+    fill: "none",
+    stroke: "currentColor",
+    strokeWidth: "2",
+    ...p
+  }, /*#__PURE__*/React.createElement("line", {
+    x1: "8",
+    y1: "6",
+    x2: "21",
+    y2: "6"
+  }), /*#__PURE__*/React.createElement("line", {
+    x1: "8",
+    y1: "12",
+    x2: "21",
+    y2: "12"
+  }), /*#__PURE__*/React.createElement("line", {
+    x1: "8",
+    y1: "18",
+    x2: "21",
+    y2: "18"
+  }), /*#__PURE__*/React.createElement("line", {
+    x1: "3",
+    y1: "6",
+    x2: "3.01",
+    y2: "6"
+  }), /*#__PURE__*/React.createElement("line", {
+    x1: "3",
+    y1: "12",
+    x2: "3.01",
+    y2: "12"
+  }), /*#__PURE__*/React.createElement("line", {
+    x1: "3",
+    y1: "18",
+    x2: "3.01",
+    y2: "18"
+  })),
+  refresh: p => /*#__PURE__*/React.createElement("svg", {
+    xmlns: "http://www.w3.org/2000/svg",
+    viewBox: "0 0 24 24",
+    fill: "none",
+    stroke: "currentColor",
+    strokeWidth: "2",
+    ...p
+  }, /*#__PURE__*/React.createElement("polyline", {
+    points: "23 4 23 10 17 10"
+  }), /*#__PURE__*/React.createElement("polyline", {
+    points: "1 20 1 14 7 14"
+  }), /*#__PURE__*/React.createElement("path", {
+    d: "M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"
+  })),
+  x: p => /*#__PURE__*/React.createElement("svg", {
+    xmlns: "http://www.w3.org/2000/svg",
+    viewBox: "0 0 24 24",
+    fill: "none",
+    stroke: "currentColor",
+    strokeWidth: "2",
+    ...p
+  }, /*#__PURE__*/React.createElement("line", {
+    x1: "18",
+    y1: "6",
+    x2: "6",
+    y2: "18"
+  }), /*#__PURE__*/React.createElement("line", {
+    x1: "6",
+    y1: "6",
+    x2: "18",
+    y2: "18"
+  })),
+  trash: p => /*#__PURE__*/React.createElement("svg", {
+    xmlns: "http://www.w3.org/2000/svg",
+    viewBox: "0 0 24 24",
+    fill: "none",
+    stroke: "currentColor",
+    strokeWidth: "2",
+    ...p
+  }, /*#__PURE__*/React.createElement("polyline", {
+    points: "3 6 5 6 21 6"
+  }), /*#__PURE__*/React.createElement("path", {
+    d: "M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"
+  })),
+  filter: p => /*#__PURE__*/React.createElement("svg", {
+    xmlns: "http://www.w3.org/2000/svg",
+    viewBox: "0 0 24 24",
+    fill: "none",
+    stroke: "currentColor",
+    strokeWidth: "2",
+    ...p
+  }, /*#__PURE__*/React.createElement("polygon", {
+    points: "22 3 2 3 10 12.46 10 19 14 21 14 12.46 22 3"
+  }))
+};
+
+// ================== TARJETA KPI ==================
+function KpiCard({
+  titulo,
+  valor,
+  sub,
+  tono = "neutral",
+  icono
+}) {
+  const tonoClases = {
+    positivo: "text-green-400",
+    negativo: "text-red-400",
+    neutral: "text-slate-100"
+  };
+  return /*#__PURE__*/React.createElement("div", {
+    className: "bg-[#131a2a] border border-[#1e2740] rounded-2xl p-5 flex flex-col gap-2 hover:border-[#2a3654] transition"
+  }, /*#__PURE__*/React.createElement("div", {
+    className: "flex items-center justify-between"
+  }, /*#__PURE__*/React.createElement("span", {
+    className: "text-slate-400 text-sm font-medium"
+  }, titulo), /*#__PURE__*/React.createElement("div", {
+    className: "w-8 h-8 rounded-lg bg-[#1a2338] flex items-center justify-center text-indigo-400 shrink-0"
+  }, icono)), /*#__PURE__*/React.createElement("div", {
+    className: cls("text-2xl font-bold", tonoClases[tono])
+  }, valor), sub && /*#__PURE__*/React.createElement("div", {
+    className: "text-xs text-slate-500"
+  }, sub));
+}
+
+// ================== MINI-GRAFICO (SPARKLINE) ==================
+function Sparkline({ symbol, timeframe }) {
+  const [data, setData] = useState([]);
+  const ref = useRef(null);
+  const chartRef = useRef(null);
+
+  useEffect(() => {
+    let activo = true;
+    api(`/klines/${symbol}?tf=${timeframe}`)
+      .then(res => { if (activo && res.data) setData(res.data); })
+      .catch(() => {});
+    return () => { activo = false; };
+  }, [symbol, timeframe]);
+
+  useEffect(() => {
+    if (!ref.current || data.length === 0) return;
+    if (chartRef.current) chartRef.current.destroy();
+
+    const isPositive = data[data.length - 1] >= data[0];
+    const color = isPositive ? 'rgba(34, 197, 94, 0.8)' : 'rgba(239, 68, 68, 0.8)';
+
+    chartRef.current = new Chart(ref.current, {
+      type: "line",
+      data: {
+        labels: data.map((_, i) => i),
+        datasets: [{
+          data: data,
+          borderColor: color,
+          borderWidth: 1.5,
+          pointRadius: 0,
+          pointHoverRadius: 0,
+          fill: false,
+          tension: 0.2
+        }]
+      },
+      options: {
+        responsive: true,
+        maintainAspectRatio: false,
+        plugins: { legend: { display: false }, tooltip: { enabled: false } },
+        scales: { x: { display: false }, y: { display: false } },
+        animation: false,
+        layout: { padding: 0 }
+      }
+    });
+    return () => chartRef.current && chartRef.current.destroy();
+  }, [data]);
+
+  if (data.length === 0) return /*#__PURE__*/React.createElement("div", {className: "w-20 h-8 bg-slate-800/50 rounded animate-pulse"});
+  return /*#__PURE__*/React.createElement("div", {className: "w-24 h-10 -my-2"}, /*#__PURE__*/React.createElement("canvas", {ref: ref}));
+}
+
+// ================== GRAFICO PnL DIARIO (Chart.js) ==================
+function GraficoPnlDiario({
+  data,
+  tituloLabel = "Ganancia/Pérdida diaria (USDT)",
+  type = "bar"
+}) {
+  const ref = useRef(null);
+  const chartRef = useRef(null);
+  useEffect(() => {
+    if (!ref.current || !data) return;
+    const labels = data.map(d => d.fecha.slice(5));
+    const valores = data.map(d => d.pnl_realizado_usdt);
+    const colores = valores.map(v => v >= 0 ? "rgba(34,197,94,0.85)" : "rgba(239,68,68,0.85)");
+    
+    if (chartRef.current) chartRef.current.destroy();
+    
+    chartRef.current = new Chart(ref.current, {
+      type: type,
+      data: {
+        labels,
+        datasets: [{
+          label: tituloLabel,
+          data: valores,
+          backgroundColor: type === "bar" ? colores : "rgba(99, 102, 241, 0.2)",
+          borderColor: type === "line" ? "rgba(99, 102, 241, 1)" : undefined,
+          borderWidth: type === "line" ? 2 : 0,
+          fill: type === "line",
+          tension: 0.3,
+          borderRadius: type === "bar" ? 6 : 0,
+          maxBarThickness: 28,
+          pointRadius: type === "line" ? 3 : 0
+        }]
+      },
+      options: {
+        responsive: true,
+        maintainAspectRatio: false,
+        plugins: {
+          legend: {
+            display: false
+          },
+          tooltip: {
+            callbacks: {
+              label: ctx => ` ${fmtUsd(ctx.raw)}`
+            }
+          }
+        },
+        scales: {
+          x: {
+            ticks: {
+              color: "#8592ad"
+            },
+            grid: {
+              display: false
+            }
+          },
+          y: {
+            ticks: {
+              color: "#8592ad",
+              callback: v => fmtUsd(v)
+            },
+            grid: {
+              color: "#1c2438"
+            }
+          }
+        }
+      }
+    });
+    return () => chartRef.current && chartRef.current.destroy();
+  }, [data, type, tituloLabel]);
+  return /*#__PURE__*/React.createElement("div", {
+    className: "h-72"
+  }, /*#__PURE__*/React.createElement("canvas", {
+    ref: ref
+  }));
+}
+
+// ================== GRAFICO DISTRIBUCION (dona) ==================
+function GraficoDistribucion({
+  monedas
+}) {
+  const ref = useRef(null);
+  const chartRef = useRef(null);
+  const paleta = ["#6366f1", "#22c55e", "#f59e0b", "#ef4444", "#06b6d4", "#a855f7", "#ec4899", "#84cc16", "#eab308", "#3b82f6"];
+  useEffect(() => {
+    if (!ref.current) return;
+    const activos = monedas.filter(m => m.valor_actual_usdt > 0.01);
+    if (chartRef.current) chartRef.current.destroy();
+    chartRef.current = new Chart(ref.current, {
+      type: "doughnut",
+      data: {
+        labels: activos.map(m => m.symbol),
+        datasets: [{
+          data: activos.map(m => m.valor_actual_usdt),
+          backgroundColor: paleta,
+          borderWidth: 0
+        }]
+      },
+      options: {
+        responsive: true,
+        maintainAspectRatio: false,
+        cutout: "68%",
+        plugins: {
+          legend: {
+            position: "right",
+            labels: {
+              color: "#cbd5e1",
+              boxWidth: 12,
+              padding: 10
+            }
+          }
+        }
+      }
+    });
+    return () => chartRef.current && chartRef.current.destroy();
+  }, [monedas]);
+  return /*#__PURE__*/React.createElement("div", {
+    className: "h-72"
+  }, /*#__PURE__*/React.createElement("canvas", {
+    ref: ref
+  }));
+}
+
+// ================== REPORTE POR RANGO DE FECHAS ==================
+function GraficoReporteFechas() {
+  const [desde, setDesde] = useState("");
+  const [hasta, setHasta] = useState("");
+  const [datos, setDatos] = useState(null);
+  const [cargando, setCargando] = useState(false);
+
+  const generarReporte = async () => {
+    if(!desde || !hasta) return;
+    setCargando(true);
+    try {
+      const res = await api(`/reporte?desde=${desde}T00:00:00&hasta=${hasta}T23:59:59`);
+      setDatos(res.serie_diaria);
+    } catch(e) {
+      console.error(e);
+    } finally {
+      setCargando(false);
+    }
+  };
+
+  return /*#__PURE__*/React.createElement("div", {
+    className: "bg-[#131a2a] border border-[#1e2740] rounded-2xl p-5 mt-6"
+  }, /*#__PURE__*/React.createElement("div", {
+    className: "flex flex-col sm:flex-row sm:items-end gap-4 mb-6"
+  }, /*#__PURE__*/React.createElement("div", {
+    className: "flex-1"
+  }, /*#__PURE__*/React.createElement("label", {
+    className: "text-xs text-slate-400 block mb-1"
+  }, "Fecha inicio"), /*#__PURE__*/React.createElement("input", {
+    type: "date",
+    value: desde,
+    onChange: e => setDesde(e.target.value),
+    className: "w-full bg-[#0d1320] border border-[#243050] rounded-lg px-3 py-2 outline-none focus:border-indigo-500 text-sm"
+  })), /*#__PURE__*/React.createElement("div", {
+    className: "flex-1"
+  }, /*#__PURE__*/React.createElement("label", {
+    className: "text-xs text-slate-400 block mb-1"
+  }, "Fecha fin"), /*#__PURE__*/React.createElement("input", {
+    type: "date",
+    value: hasta,
+    onChange: e => setHasta(e.target.value),
+    className: "w-full bg-[#0d1320] border border-[#243050] rounded-lg px-3 py-2 outline-none focus:border-indigo-500 text-sm"
+  })), /*#__PURE__*/React.createElement("button", {
+    onClick: generarReporte,
+    disabled: cargando || !desde || !hasta,
+    className: "bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 transition rounded-lg px-6 py-2 h-[42px] font-medium text-sm flex items-center justify-center gap-2 whitespace-nowrap"
+  }, /*#__PURE__*/React.createElement(Icon.filter, {
+    width: 16,
+    height: 16
+  }), cargando ? "Generando..." : "Generar reporte")), datos && (datos.length > 0 ? /*#__PURE__*/React.createElement(GraficoPnlDiario, {
+    data: datos,
+    tituloLabel: "PnL Realizado en el rango",
+    type: "line"
+  }) : /*#__PURE__*/React.createElement("div", {
+    className: "h-40 flex items-center justify-center text-slate-500 text-sm"
+  }, "No hay operaciones/movimientos en este rango de fechas.")));
+}
+
+// ================== MODAL: NUEVA OPERACION ==================
+function ModalOperacion({
+  abierto,
+  onClose,
+  onGuardado
+}) {
+  const [form, setForm] = useState({
+    symbol: "",
+    tipo: "COMPRA",
+    cantidad: "",
+    precio_usdt: "",
+    comision_usdt: "0",
+    fecha: "",
+    notas: ""
+  });
+  const [guardando, setGuardando] = useState(false);
+  const [error, setError] = useState("");
+  if (!abierto) return null;
+  const total = parseFloat(form.cantidad || 0) * parseFloat(form.precio_usdt || 0) || 0;
+  const guardar = async () => {
+    setError("");
+    if (!form.symbol || !form.cantidad || !form.precio_usdt) {
+      setError("Completa moneda, cantidad y precio.");
+      return;
+    }
+    setGuardando(true);
+    try {
+      await api("/operaciones", {
+        method: "POST",
+        body: JSON.stringify({
+          symbol: form.symbol.toUpperCase(),
+          tipo: form.tipo,
+          cantidad: parseFloat(form.cantidad),
+          precio_usdt: parseFloat(form.precio_usdt),
+          comision_usdt: parseFloat(form.comision_usdt || 0),
+          fecha: form.fecha ? new Date(form.fecha).toISOString() : undefined,
+          notas: form.notas || undefined
+        })
+      });
+      onGuardado();
+      onClose();
+      setForm({
+        symbol: "",
+        tipo: "COMPRA",
+        cantidad: "",
+        precio_usdt: "",
+        comision_usdt: "0",
+        fecha: "",
+        notas: ""
+      });
+    } catch (e) {
+      setError("No se pudo guardar. Revisa que el backend esté corriendo.");
+    } finally {
+      setGuardando(false);
+    }
+  };
+  return /*#__PURE__*/React.createElement("div", {
+    className: "fixed inset-0 bg-black/60 flex items-center justify-center z-50 p-4"
+  }, /*#__PURE__*/React.createElement("div", {
+    className: "bg-[#131a2a] border border-[#1e2740] rounded-2xl w-full max-w-md p-6"
+  }, /*#__PURE__*/React.createElement("div", {
+    className: "flex items-center justify-between mb-4"
+  }, /*#__PURE__*/React.createElement("h3", {
+    className: "text-lg font-semibold"
+  }, "Registrar operación"), /*#__PURE__*/React.createElement("button", {
+    onClick: onClose,
+    className: "text-slate-400 hover:text-white"
+  }, /*#__PURE__*/React.createElement(Icon.x, {
+    width: 20,
+    height: 20
+  }))), /*#__PURE__*/React.createElement("div", {
+    className: "grid grid-cols-2 gap-3"
+  }, /*#__PURE__*/React.createElement("div", {
+    className: "col-span-2"
+  }, /*#__PURE__*/React.createElement("label", {
+    className: "text-xs text-slate-400"
+  }, "Moneda (ej. BTC, ETH, PENGU)"), /*#__PURE__*/React.createElement("input", {
+    value: form.symbol,
+    onChange: e => setForm({
+      ...form,
+      symbol: e.target.value
+    }),
+    className: "w-full mt-1 bg-[#0d1320] border border-[#243050] rounded-lg px-3 py-2 outline-none focus:border-indigo-500",
+    placeholder: "BTC"
+  })), /*#__PURE__*/React.createElement("div", null, /*#__PURE__*/React.createElement("label", {
+    className: "text-xs text-slate-400"
+  }, "Tipo"), /*#__PURE__*/React.createElement("select", {
+    value: form.tipo,
+    onChange: e => setForm({
+      ...form,
+      tipo: e.target.value
+    }),
+    className: "w-full mt-1 bg-[#0d1320] border border-[#243050] rounded-lg px-3 py-2 outline-none focus:border-indigo-500"
+  }, /*#__PURE__*/React.createElement("option", {
+    value: "COMPRA"
+  }, "Compra (invertí)"), /*#__PURE__*/React.createElement("option", {
+    value: "VENTA"
+  }, "Venta"), /*#__PURE__*/React.createElement("option", {
+    value: "DEPOSITO"
+  }, "Depósito"), /*#__PURE__*/React.createElement("option", {
+    value: "RETIRO"
+  }, "Retiro"))), /*#__PURE__*/React.createElement("div", null, /*#__PURE__*/React.createElement("label", {
+    className: "text-xs text-slate-400"
+  }, "Fecha"), /*#__PURE__*/React.createElement("input", {
+    type: "datetime-local",
+    value: form.fecha,
+    onChange: e => setForm({
+      ...form,
+      fecha: e.target.value
+    }),
+    className: "w-full mt-1 bg-[#0d1320] border border-[#243050] rounded-lg px-3 py-2 outline-none focus:border-indigo-500"
+  })), /*#__PURE__*/React.createElement("div", null, /*#__PURE__*/React.createElement("label", {
+    className: "text-xs text-slate-400"
+  }, "Cantidad"), /*#__PURE__*/React.createElement("input", {
+    type: "number",
+    step: "0.00000001",
+    value: form.cantidad,
+    onChange: e => setForm({
+      ...form,
+      cantidad: e.target.value
+    }),
+    className: "w-full mt-1 bg-[#0d1320] border border-[#243050] rounded-lg px-3 py-2 outline-none focus:border-indigo-500",
+    placeholder: "0.00000000"
+  })), /*#__PURE__*/React.createElement("div", null, /*#__PURE__*/React.createElement("label", {
+    className: "text-xs text-slate-400"
+  }, "Precio (USDT)"), /*#__PURE__*/React.createElement("input", {
+    type: "number",
+    step: "0.00000001",
+    value: form.precio_usdt,
+    onChange: e => setForm({
+      ...form,
+      precio_usdt: e.target.value
+    }),
+    className: "w-full mt-1 bg-[#0d1320] border border-[#243050] rounded-lg px-3 py-2 outline-none focus:border-indigo-500",
+    placeholder: "0.00000000"
+  })), /*#__PURE__*/React.createElement("div", {
+    className: "col-span-2"
+  }, /*#__PURE__*/React.createElement("label", {
+    className: "text-xs text-slate-400"
+  }, "Comisión (USDT, opcional)"), /*#__PURE__*/React.createElement("input", {
+    type: "number",
+    step: "0.00000001",
+    value: form.comision_usdt,
+    onChange: e => setForm({
+      ...form,
+      comision_usdt: e.target.value
+    }),
+    className: "w-full mt-1 bg-[#0d1320] border border-[#243050] rounded-lg px-3 py-2 outline-none focus:border-indigo-500"
+  })), /*#__PURE__*/React.createElement("div", {
+    className: "col-span-2"
+  }, /*#__PURE__*/React.createElement("label", {
+    className: "text-xs text-slate-400"
+  }, "Notas (opcional)"), /*#__PURE__*/React.createElement("input", {
+    value: form.notas,
+    onChange: e => setForm({
+      ...form,
+      notas: e.target.value
+    }),
+    className: "w-full mt-1 bg-[#0d1320] border border-[#243050] rounded-lg px-3 py-2 outline-none focus:border-indigo-500"
+  }))), /*#__PURE__*/React.createElement("div", {
+    className: "mt-4 flex items-center justify-between bg-[#0d1320] border border-[#243050] rounded-lg px-3 py-2"
+  }, /*#__PURE__*/React.createElement("span", {
+    className: "text-sm text-slate-400"
+  }, "Total estimado"), /*#__PURE__*/React.createElement("span", {
+    className: "font-semibold"
+  }, fmtUsd(total))), error && /*#__PURE__*/React.createElement("div", {
+    className: "mt-3 text-sm text-red-400"
+  }, error), /*#__PURE__*/React.createElement("button", {
+    onClick: guardar,
+    disabled: guardando,
+    className: "mt-4 w-full bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 transition rounded-lg py-2.5 font-medium"
+  }, guardando ? "Guardando..." : "Guardar operación")));
+}
+
+// ================== BICICLETA: MODAL NUEVA OPERACION ==================
+function ModalBicicleta({
+  abierto,
+  onClose,
+  onGuardado
+}) {
+  const [form, setForm] = useState({
+    compra: "",
+    venta: "",
+    tasa_dia: "",
+    fecha: "",
+    notas: ""
+  });
+  const [guardando, setGuardando] = useState(false);
+  const [error, setError] = useState("");
+  if (!abierto) return null;
+  const ganancia = parseVE(form.venta) - parseVE(form.compra) || 0;
+  const tasa = parseVE(form.tasa_dia);
+  const gananciaUsd = tasa > 0 ? ganancia / tasa : 0;
+
+  // Permite escribir solo digitos, un punto (miles) y una coma (decimales) mientras se teclea.
+  const soloNumeroVE = texto => texto.replace(/[^0-9.,]/g, "");
+  const guardar = async () => {
+    setError("");
+    if (form.compra === "" || form.venta === "" || !form.tasa_dia) {
+      setError("Completa compra, venta y la tasa del día.");
+      return;
+    }
+    if (parseVE(form.tasa_dia) === 0) {
+      setError("La tasa del día no puede ser 0.");
+      return;
+    }
+    setGuardando(true);
+    try {
+      await api("/bicicleta", {
+        method: "POST",
+        body: JSON.stringify({
+          compra: parseVE(form.compra),
+          venta: parseVE(form.venta),
+          tasa_dia: parseVE(form.tasa_dia),
+          fecha: form.fecha ? new Date(form.fecha).toISOString() : undefined,
+          notas: form.notas || undefined
+        })
+      });
+      onGuardado();
+      onClose();
+      setForm({
+        compra: "",
+        venta: "",
+        tasa_dia: "",
+        fecha: "",
+        notas: ""
+      });
+    } catch (e) {
+      setError("No se pudo guardar. Revisa que el backend esté corriendo.");
+    } finally {
+      setGuardando(false);
+    }
+  };
+  return /*#__PURE__*/React.createElement("div", {
+    className: "fixed inset-0 bg-black/60 flex items-center justify-center z-50 p-4"
+  }, /*#__PURE__*/React.createElement("div", {
+    className: "bg-[#131a2a] border border-[#1e2740] rounded-2xl w-full max-w-md p-6"
+  }, /*#__PURE__*/React.createElement("div", {
+    className: "flex items-center justify-between mb-4"
+  }, /*#__PURE__*/React.createElement("h3", {
+    className: "text-lg font-semibold"
+  }, "Registrar operación (Bicicleta)"), /*#__PURE__*/React.createElement("button", {
+    onClick: onClose,
+    className: "text-slate-400 hover:text-white"
+  }, /*#__PURE__*/React.createElement(Icon.x, {
+    width: 20,
+    height: 20
+  }))), /*#__PURE__*/React.createElement("p", {
+    className: "text-xs text-slate-500 mb-3"
+  }, "Formato venezolano: usa punto para miles y coma para decimales. Ej: 155.067 = ciento cincuenta y cinco mil sesenta y siete."), /*#__PURE__*/React.createElement("div", {
+    className: "grid grid-cols-2 gap-3"
+  }, /*#__PURE__*/React.createElement("div", null, /*#__PURE__*/React.createElement("label", {
+    className: "text-xs text-slate-400"
+  }, "Compra (Bs)"), /*#__PURE__*/React.createElement("input", {
+    type: "text",
+    inputMode: "decimal",
+    value: form.compra,
+    onChange: e => setForm({
+      ...form,
+      compra: soloNumeroVE(e.target.value)
+    }),
+    className: "w-full mt-1 bg-[#0d1320] border border-[#243050] rounded-lg px-3 py-2 outline-none focus:border-indigo-500",
+    placeholder: "155.067"
+  })), /*#__PURE__*/React.createElement("div", null, /*#__PURE__*/React.createElement("label", {
+    className: "text-xs text-slate-400"
+  }, "Venta (Bs)"), /*#__PURE__*/React.createElement("input", {
+    type: "text",
+    inputMode: "decimal",
+    value: form.venta,
+    onChange: e => setForm({
+      ...form,
+      venta: soloNumeroVE(e.target.value)
+    }),
+    className: "w-full mt-1 bg-[#0d1320] border border-[#243050] rounded-lg px-3 py-2 outline-none focus:border-indigo-500",
+    placeholder: "176.656"
+  })), /*#__PURE__*/React.createElement("div", {
+    className: "col-span-2"
+  }, /*#__PURE__*/React.createElement("label", {
+    className: "text-xs text-slate-400"
+  }, "Tasa del día (Bs por $)"), /*#__PURE__*/React.createElement("input", {
+    type: "text",
+    inputMode: "decimal",
+    value: form.tasa_dia,
+    onChange: e => setForm({
+      ...form,
+      tasa_dia: soloNumeroVE(e.target.value)
+    }),
+    className: "w-full mt-1 bg-[#0d1320] border border-[#243050] rounded-lg px-3 py-2 outline-none focus:border-indigo-500",
+    placeholder: "775,33"
+  })), /*#__PURE__*/React.createElement("div", null, /*#__PURE__*/React.createElement("label", {
+    className: "text-xs text-slate-400"
+  }, "Fecha"), /*#__PURE__*/React.createElement("input", {
+    type: "datetime-local",
+    value: form.fecha,
+    onChange: e => setForm({
+      ...form,
+      fecha: e.target.value
+    }),
+    className: "w-full mt-1 bg-[#0d1320] border border-[#243050] rounded-lg px-3 py-2 outline-none focus:border-indigo-500"
+  })), /*#__PURE__*/React.createElement("div", null, /*#__PURE__*/React.createElement("label", {
+    className: "text-xs text-slate-400"
+  }, "Notas (opcional)"), /*#__PURE__*/React.createElement("input", {
+    value: form.notas,
+    onChange: e => setForm({
+      ...form,
+      notas: e.target.value
+    }),
+    className: "w-full mt-1 bg-[#0d1320] border border-[#243050] rounded-lg px-3 py-2 outline-none focus:border-indigo-500"
+  }))), /*#__PURE__*/React.createElement("div", {
+    className: "mt-4 grid grid-cols-2 gap-3"
+  }, /*#__PURE__*/React.createElement("div", {
+    className: "flex flex-col bg-[#0d1320] border border-[#243050] rounded-lg px-3 py-2"
+  }, /*#__PURE__*/React.createElement("span", {
+    className: "text-xs text-slate-400"
+  }, "Ganancia (Bs)"), /*#__PURE__*/React.createElement("span", {
+    className: cls("font-semibold", ganancia >= 0 ? "text-green-400" : "text-red-400")
+  }, fmtBs(ganancia))), /*#__PURE__*/React.createElement("div", {
+    className: "flex flex-col bg-[#0d1320] border border-[#243050] rounded-lg px-3 py-2"
+  }, /*#__PURE__*/React.createElement("span", {
+    className: "text-xs text-slate-400"
+  }, "Ganancia ($)"), /*#__PURE__*/React.createElement("span", {
+    className: cls("font-semibold", gananciaUsd >= 0 ? "text-green-400" : "text-red-400")
+  }, fmtUsdVE(gananciaUsd)))), error && /*#__PURE__*/React.createElement("div", {
+    className: "mt-3 text-sm text-red-400"
+  }, error), /*#__PURE__*/React.createElement("button", {
+    onClick: guardar,
+    disabled: guardando,
+    className: "mt-4 w-full bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 transition rounded-lg py-2.5 font-medium"
+  }, guardando ? "Guardando..." : "Guardar operación")));
+}
+
+// ================== BICICLETA: TABLA ==================
+function TablaBicicleta({
+  operaciones,
+  onBorrar
+}) {
+  return /*#__PURE__*/React.createElement("div", {
+    className: "overflow-x-auto max-h-[28rem] overflow-y-auto"
+  }, /*#__PURE__*/React.createElement("table", {
+    className: "w-full text-sm min-w-[850px]"
+  }, /*#__PURE__*/React.createElement("thead", {
+    className: "sticky top-0 bg-[#131a2a]"
+  }, /*#__PURE__*/React.createElement("tr", {
+    className: "text-slate-400 text-left border-b border-[#1e2740]"
+  }, /*#__PURE__*/React.createElement("th", {
+    className: "py-2 pr-3"
+  }, "Fecha"), /*#__PURE__*/React.createElement("th", {
+    className: "py-2 pr-3"
+  }, "Compra (Bs)"), /*#__PURE__*/React.createElement("th", {
+    className: "py-2 pr-3"
+  }, "Venta (Bs)"), /*#__PURE__*/React.createElement("th", {
+    className: "py-2 pr-3"
+  }, "Tasa del día"), /*#__PURE__*/React.createElement("th", {
+    className: "py-2 pr-3"
+  }, "Ganancia (Bs)"), /*#__PURE__*/React.createElement("th", {
+    className: "py-2 pr-3"
+  }, "Ganancia ($)"), /*#__PURE__*/React.createElement("th", {
+    className: "py-2 pr-3"
+  }, "Notas"), /*#__PURE__*/React.createElement("th", {
+    className: "py-2 pr-3"
+  }))), /*#__PURE__*/React.createElement("tbody", null, operaciones.map(o => /*#__PURE__*/React.createElement("tr", {
+    key: o.id,
+    className: "border-b border-[#161d30]"
+  }, /*#__PURE__*/React.createElement("td", {
+    className: "py-2 pr-3 text-slate-400"
+  }, new Date(o.fecha).toLocaleString()), /*#__PURE__*/React.createElement("td", {
+    className: "py-2 pr-3"
+  }, fmtBs(o.compra)), /*#__PURE__*/React.createElement("td", {
+    className: "py-2 pr-3"
+  }, fmtBs(o.venta)), /*#__PURE__*/React.createElement("td", {
+    className: "py-2 pr-3 text-slate-300"
+  }, fmtBs(o.tasa_dia)), /*#__PURE__*/React.createElement("td", {
+    className: cls("py-2 pr-3 font-medium", o.ganancia >= 0 ? "text-green-400" : "text-red-400")
+  }, fmtBs(o.ganancia)), /*#__PURE__*/React.createElement("td", {
+    className: cls("py-2 pr-3 font-medium", o.ganancia_usd >= 0 ? "text-green-400" : "text-red-400")
+  }, fmtUsdVE(o.ganancia_usd)), /*#__PURE__*/React.createElement("td", {
+    className: "py-2 pr-3 text-slate-500 text-xs"
+  }, o.notas || ""), /*#__PURE__*/React.createElement("td", {
+    className: "py-2 pr-3"
+  }, /*#__PURE__*/React.createElement("button", {
+    onClick: () => onBorrar(o.id),
+    className: "text-slate-500 hover:text-red-400"
+  }, /*#__PURE__*/React.createElement(Icon.trash, {
+    width: 16,
+    height: 16
+  }))))), operaciones.length === 0 && /*#__PURE__*/React.createElement("tr", null, /*#__PURE__*/React.createElement("td", {
+    colSpan: "8",
+    className: "py-6 text-center text-slate-500"
+  }, "Sin operaciones de Bicicleta aún.")))));
+}
+
+// ================== MODAL: IMPORTAR BINANCE ==================
+function ModalImportar({
+  abierto,
+  onClose,
+  onImportado
+}) {
+  const [archivo, setArchivo] = useState(null);
+  const [cargando, setCargando] = useState(false);
+  const [resultado, setResultado] = useState(null);
+  const [error, setError] = useState("");
+  if (!abierto) return null;
+  const importar = async () => {
+    if (!archivo) return;
+    setCargando(true);
+    setError("");
+    setResultado(null);
+    try {
+      const fd = new FormData();
+      fd.append("archivo", archivo);
+      const res = await api("/importar/binance", {
+        method: "POST",
+        body: fd
+      });
+      setResultado(res);
+      onImportado();
+    } catch (e) {
+      setError("No se pudo importar el archivo. Verifica el formato exportado de Binance.");
+    } finally {
+      setCargando(false);
+    }
+  };
+  return /*#__PURE__*/React.createElement("div", {
+    className: "fixed inset-0 bg-black/60 flex items-center justify-center z-50 p-4"
+  }, /*#__PURE__*/React.createElement("div", {
+    className: "bg-[#131a2a] border border-[#1e2740] rounded-2xl w-full max-w-md p-6"
+  }, /*#__PURE__*/React.createElement("div", {
+    className: "flex items-center justify-between mb-4"
+  }, /*#__PURE__*/React.createElement("h3", {
+    className: "text-lg font-semibold"
+  }, "Importar historial de Binance"), /*#__PURE__*/React.createElement("button", {
+    onClick: onClose,
+    className: "text-slate-400 hover:text-white"
+  }, /*#__PURE__*/React.createElement(Icon.x, {
+    width: 20,
+    height: 20
+  }))), /*#__PURE__*/React.createElement("p", {
+    className: "text-sm text-slate-400 mb-4"
+  }, "Sube el archivo ", /*#__PURE__*/React.createElement("b", null, ".xlsx"), " del historial de Binance: acepta tanto el ", /*#__PURE__*/React.createElement("b", null, "Historial de órdenes de spot"), "como el ", /*#__PURE__*/React.createElement("b", null, "Historial de órdenes de Convert"), " (el que usas para retirar montos pequeños). El sistema detecta automáticamente cuál es. Las órdenes ya importadas no se duplican."), /*#__PURE__*/React.createElement("input", {
+    type: "file",
+    accept: ".xlsx,.xls",
+    onChange: e => setArchivo(e.target.files[0]),
+    className: "w-full text-sm text-slate-300 file:mr-3 file:py-2 file:px-4 file:rounded-lg file:border-0 file:bg-indigo-600 file:text-white hover:file:bg-indigo-500"
+  }), error && /*#__PURE__*/React.createElement("div", {
+    className: "mt-3 text-sm text-red-400"
+  }, error), resultado && /*#__PURE__*/React.createElement("div", {
+    className: "mt-4 text-sm bg-[#0d1320] border border-[#243050] rounded-lg p-3 space-y-1"
+  }, /*#__PURE__*/React.createElement("div", {
+    className: "text-slate-400 text-xs mb-1"
+  }, "Formato detectado: ", /*#__PURE__*/React.createElement("b", null, resultado.formato_detectado === "CONVERT" ? "Historial de Convert" : "Historial de Spot")), /*#__PURE__*/React.createElement("div", null, "✅ Importadas: ", /*#__PURE__*/React.createElement("b", null, resultado.importadas)), /*#__PURE__*/React.createElement("div", null, "♻️ Duplicadas omitidas: ", /*#__PURE__*/React.createElement("b", null, resultado.duplicadas_omitidas)), /*#__PURE__*/React.createElement("div", null, "⚪ Filas ignoradas: ", /*#__PURE__*/React.createElement("b", null, resultado.filas_ignoradas)), resultado.simbolos_migrados_por_renombre > 0 && /*#__PURE__*/React.createElement("div", null, "🔁 Operaciones actualizadas por cambio de nombre de moneda (ej. TON → GRAM): ", /*#__PURE__*/React.createElement("b", null, resultado.simbolos_migrados_por_renombre))), /*#__PURE__*/React.createElement("button", {
+    onClick: importar,
+    disabled: !archivo || cargando,
+    className: "mt-4 w-full bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 transition rounded-lg py-2.5 font-medium"
+  }, cargando ? "Importando..." : "Importar archivo")));
+}
+
+// ================== TABLA DE MONEDAS ==================
+function TablaMonedas({
+  monedas,
+  onSeleccionar
+}) {
+  const [timeframe, setTimeframe] = useState("1M");
+  return /*#__PURE__*/React.createElement("div", {
+    className: "overflow-x-auto"
+  }, /*#__PURE__*/React.createElement("table", {
+    className: "w-full text-sm min-w-[900px]"
+  }, /*#__PURE__*/React.createElement("thead", null, /*#__PURE__*/React.createElement("tr", {
+    className: "text-slate-400 text-left border-b border-[#1e2740]"
+  }, /*#__PURE__*/React.createElement("th", {
+    className: "py-3 pr-3"
+  }, "Moneda"), /*#__PURE__*/React.createElement("th", {
+    className: "py-3 pr-3"
+  }, "Cantidad"), /*#__PURE__*/React.createElement("th", {
+    className: "py-3 pr-3"
+  }, "Invertido"), /*#__PURE__*/React.createElement("th", {
+    className: "py-3 pr-3"
+  }, "Precio actual"), /*#__PURE__*/React.createElement("th", {
+    className: "py-3 pr-3"
+  }, "Valor actual"), /*#__PURE__*/React.createElement("th", {
+    className: "py-3 pr-3"
+  }, "PnL no realizado"), /*#__PURE__*/React.createElement("th", {
+    className: "py-3 pr-3"
+  }, "PnL realizado"), /*#__PURE__*/React.createElement("th", {
+    className: "py-3 pr-3 flex items-center gap-2"
+  }, "Gráfico", /*#__PURE__*/React.createElement("select", {
+    value: timeframe,
+    onChange: e => setTimeframe(e.target.value),
+    className: "bg-[#0d1320] text-indigo-400 border border-[#243050] rounded px-1 py-0.5 text-xs outline-none cursor-pointer",
+    onClick: e => e.stopPropagation()
+  }, /*#__PURE__*/React.createElement("option", {
+    value: "1D"
+  }, "1D"), /*#__PURE__*/React.createElement("option", {
+    value: "1S"
+  }, "1S"), /*#__PURE__*/React.createElement("option", {
+    value: "1M"
+  }, "1M"))))), /*#__PURE__*/React.createElement("tbody", null, monedas.map(m => {
+    const positivo = m.pnl_no_realizado_usdt >= 0;
+    return /*#__PURE__*/React.createElement("tr", {
+      key: m.symbol,
+      onClick: () => onSeleccionar(m.symbol),
+      className: "border-b border-[#161d30] hover:bg-[#161d30] cursor-pointer transition"
+    }, /*#__PURE__*/React.createElement("td", {
+      className: "py-3 pr-3 font-semibold flex items-center gap-2"
+    }, /*#__PURE__*/React.createElement("div", {
+      className: "w-7 h-7 rounded-full bg-indigo-500/20 text-indigo-300 flex items-center justify-center text-xs font-bold shrink-0"
+    }, m.symbol.slice(0, 2)), m.symbol), /*#__PURE__*/React.createElement("td", {
+      className: "py-3 pr-3 text-slate-300"
+    }, fmtNum(m.cantidad_actual)), /*#__PURE__*/React.createElement("td", {
+      className: "py-3 pr-3 text-slate-300"
+    }, fmtUsd(m.costo_base_usdt)), /*#__PURE__*/React.createElement("td", {
+      className: "py-3 pr-3 text-slate-300"
+    }, fmtUsd(m.precio_actual_usdt)), /*#__PURE__*/React.createElement("td", {
+      className: "py-3 pr-3"
+    }, fmtUsd(m.valor_actual_usdt)), /*#__PURE__*/React.createElement("td", {
+      className: cls("py-3 pr-3 font-medium", positivo ? "text-green-400" : "text-red-400")
+    }, fmtUsd(m.pnl_no_realizado_usdt), " ", /*#__PURE__*/React.createElement("span", {
+      className: "text-xs opacity-70"
+    }, "(", fmtPct(m.pnl_no_realizado_pct), ")")), /*#__PURE__*/React.createElement("td", {
+      className: cls("py-3 pr-3 font-medium", m.pnl_realizado_usdt >= 0 ? "text-green-400" : "text-red-400")
+    }, fmtUsd(m.pnl_realizado_usdt)), /*#__PURE__*/React.createElement("td", {
+      className: "py-3 pr-3"
+    }, /*#__PURE__*/React.createElement(Sparkline, {
+      symbol: m.symbol,
+      timeframe: timeframe
+    })));
+  }), monedas.length === 0 && /*#__PURE__*/React.createElement("tr", null, /*#__PURE__*/React.createElement("td", {
+    colSpan: "8",
+    className: "py-8 text-center text-slate-500"
+  }, "Aún no tienes operaciones registradas. Agrega una o importa tu historial de Binance.")))));
+}
+
+// ================== HISTORIAL ==================
+function Historial({
+  operaciones,
+  onBorrar
+}) {
+  return /*#__PURE__*/React.createElement("div", {
+    className: "overflow-x-auto max-h-96 overflow-y-auto"
+  }, /*#__PURE__*/React.createElement("table", {
+    className: "w-full text-sm min-w-[700px]"
+  }, /*#__PURE__*/React.createElement("thead", {
+    className: "sticky top-0 bg-[#131a2a]"
+  }, /*#__PURE__*/React.createElement("tr", {
+    className: "text-slate-400 text-left border-b border-[#1e2740]"
+  }, /*#__PURE__*/React.createElement("th", {
+    className: "py-2 pr-3"
+  }, "Fecha"), /*#__PURE__*/React.createElement("th", {
+    className: "py-2 pr-3"
+  }, "Moneda"), /*#__PURE__*/React.createElement("th", {
+    className: "py-2 pr-3"
+  }, "Tipo"), /*#__PURE__*/React.createElement("th", {
+    className: "py-2 pr-3"
+  }, "Cantidad"), /*#__PURE__*/React.createElement("th", {
+    className: "py-2 pr-3"
+  }, "Precio"), /*#__PURE__*/React.createElement("th", {
+    className: "py-2 pr-3"
+  }, "Total"), /*#__PURE__*/React.createElement("th", {
+    className: "py-2 pr-3"
+  }, "Origen"), /*#__PURE__*/React.createElement("th", {
+    className: "py-2 pr-3"
+  }))), /*#__PURE__*/React.createElement("tbody", null, operaciones.map(o => /*#__PURE__*/React.createElement("tr", {
+    key: o.id,
+    className: "border-b border-[#161d30]"
+  }, /*#__PURE__*/React.createElement("td", {
+    className: "py-2 pr-3 text-slate-400"
+  }, new Date(o.fecha).toLocaleString()), /*#__PURE__*/React.createElement("td", {
+    className: "py-2 pr-3 font-medium"
+  }, o.symbol), /*#__PURE__*/React.createElement("td", {
+    className: "py-2 pr-3"
+  }, /*#__PURE__*/React.createElement("span", {
+    className: cls("px-2 py-0.5 rounded-full text-xs", o.tipo === "COMPRA" || o.tipo === "DEPOSITO" ? "bg-green-500/15 text-green-400" : "bg-red-500/15 text-red-400")
+  }, o.tipo)), /*#__PURE__*/React.createElement("td", {
+    className: "py-2 pr-3"
+  }, fmtNum(o.cantidad)), /*#__PURE__*/React.createElement("td", {
+    className: "py-2 pr-3"
+  }, fmtUsd(o.precio_usdt)), /*#__PURE__*/React.createElement("td", {
+    className: "py-2 pr-3"
+  }, fmtUsd(o.total_usdt)), /*#__PURE__*/React.createElement("td", {
+    className: "py-2 pr-3 text-slate-500 text-xs"
+  }, o.origen), /*#__PURE__*/React.createElement("td", {
+    className: "py-2 pr-3"
+  }, /*#__PURE__*/React.createElement("button", {
+    onClick: () => onBorrar(o.id),
+    className: "text-slate-500 hover:text-red-400"
+  }, /*#__PURE__*/React.createElement(Icon.trash, {
+    width: 16,
+    height: 16
+  }))))), operaciones.length === 0 && /*#__PURE__*/React.createElement("tr", null, /*#__PURE__*/React.createElement("td", {
+    colSpan: "8",
+    className: "py-6 text-center text-slate-500"
+  }, "Sin operaciones aún.")))));
+}
+
+// ================== APP PRINCIPAL ==================
+function App() {
+  const [portafolio, setPortafolio] = useState({
+    monedas: [],
+    resumen: {},
+    alertas_datos_incompletos: []
+  });
+  const [operaciones, setOperaciones] = useState([]);
+  const [pnlDiario, setPnlDiario] = useState([]);
+  const [modalOp, setModalOp] = useState(false);
+  const [modalImport, setModalImport] = useState(false);
+  const [cargando, setCargando] = useState(true);
+  const [errorConexion, setErrorConexion] = useState(false);
+  const [diasGrafico, setDiasGrafico] = useState(30);
+  const [tab, setTab] = useState("portafolio");
+
+  // Estado independiente del modulo Bicicleta (no interfiere con el de cripto)
+  const [bicicleta, setBicicleta] = useState({
+    operaciones: [],
+    resumen: {}
+  });
+  const [modalBici, setModalBici] = useState(false);
+  const cargarTodo = async () => {
+    setCargando(true);
+    try {
+      const [p, ops, pnl] = await Promise.all([api("/portafolio"), api("/operaciones"), api(`/pnl-diario?dias=${diasGrafico}`)]);
+      setPortafolio(p);
+      setOperaciones(ops);
+      setPnlDiario(pnl);
+      setErrorConexion(false);
+    } catch (e) {
+      setErrorConexion(true);
+    } finally {
+      setCargando(false);
+    }
+  };
+  const cargarBicicleta = async () => {
+    try {
+      const b = await api("/bicicleta");
+      setBicicleta(b);
+    } catch (e) {
+      // Silencioso: si falla, no afecta el resto del dashboard de cripto
+    }
+  };
+  useEffect(() => {
+    cargarTodo();
+  }, [diasGrafico]);
+  useEffect(() => {
+    cargarBicicleta();
+  }, []);
+  const borrarOperacion = async id => {
+    if (!confirm("¿Eliminar esta operación? Esto recalculará tu portafolio.")) return;
+    await api(`/operaciones/${id}`, {
+      method: "DELETE"
+    });
+    cargarTodo();
+  };
+  const borrarBicicleta = async id => {
+    if (!confirm("¿Eliminar esta operación de Bicicleta?")) return;
+    await api(`/bicicleta/${id}`, {
+      method: "DELETE"
+    });
+    cargarBicicleta();
+  };
+  const resumen = portafolio.resumen || {};
+  const pnlTotal = resumen.pnl_total_usdt || 0;
+  return /*#__PURE__*/React.createElement("div", {
+    className: "min-h-screen pb-10"
+  }, /*#__PURE__*/React.createElement("div", {
+    className: "border-b border-[#1e2740] sticky top-0 bg-[#0b0f19]/95 backdrop-blur z-30"
+  }, /*#__PURE__*/React.createElement("div", {
+    className: "max-w-7xl mx-auto px-4 sm:px-6 py-4 flex flex-col sm:flex-row sm:items-center justify-between gap-4"
+  }, /*#__PURE__*/React.createElement("div", {
+    className: "flex items-center gap-3"
+  }, /*#__PURE__*/React.createElement("div", {
+    className: "w-10 h-10 rounded-xl bg-gradient-to-br from-indigo-500 to-purple-600 flex items-center justify-center shrink-0"
+  }, /*#__PURE__*/React.createElement(Icon.coins, {
+    width: 20,
+    height: 20,
+    className: "text-white"
+  })), /*#__PURE__*/React.createElement("div", null, /*#__PURE__*/React.createElement("h1", {
+    className: "font-bold text-lg leading-none"
+  }, "CRM Cripto"), /*#__PURE__*/React.createElement("span", {
+    className: "text-xs text-slate-500"
+  }, "Portafolio de inversiones"))), /*#__PURE__*/React.createElement("div", {
+    className: "flex items-center gap-2 overflow-x-auto pb-1 sm:pb-0 hide-scrollbar"
+  }, /*#__PURE__*/React.createElement("button", {
+    onClick: tab === "bicicleta" ? cargarBicicleta : cargarTodo,
+    className: "p-2 rounded-lg hover:bg-[#161d30] text-slate-400 shrink-0",
+    title: "Actualizar"
+  }, /*#__PURE__*/React.createElement(Icon.refresh, {
+    width: 18,
+    height: 18
+  })), tab !== "bicicleta" && /*#__PURE__*/React.createElement(React.Fragment, null, /*#__PURE__*/React.createElement("button", {
+    onClick: () => setModalImport(true),
+    className: "flex items-center gap-2 bg-[#161d30] hover:bg-[#1e2740] border border-[#243050] px-4 py-2 rounded-lg text-sm font-medium shrink-0"
+  }, /*#__PURE__*/React.createElement(Icon.upload, {
+    width: 16,
+    height: 16
+  }), " Importar Binance"), /*#__PURE__*/React.createElement("button", {
+    onClick: () => setModalOp(true),
+    className: "flex items-center gap-2 bg-indigo-600 hover:bg-indigo-500 px-4 py-2 rounded-lg text-sm font-medium shrink-0"
+  }, /*#__PURE__*/React.createElement(Icon.plus, {
+    width: 16,
+    height: 16
+  }), " Nueva operación")), tab === "bicicleta" && /*#__PURE__*/React.createElement("button", {
+    onClick: () => setModalBici(true),
+    className: "flex items-center gap-2 bg-indigo-600 hover:bg-indigo-500 px-4 py-2 rounded-lg text-sm font-medium shrink-0"
+  }, /*#__PURE__*/React.createElement(Icon.plus, {
+    width: 16,
+    height: 16
+  }), " Nueva operación (Bicicleta)")))), errorConexion && /*#__PURE__*/React.createElement("div", {
+    className: "max-w-7xl mx-auto px-4 sm:px-6 pt-4"
+  }, /*#__PURE__*/React.createElement("div", {
+    className: "bg-red-500/10 border border-red-500/30 text-red-300 text-sm rounded-lg p-3"
+  }, "No se pudo conectar con el backend en ", /*#__PURE__*/React.createElement("code", null, API), ". Asegúrate de correr ", /*#__PURE__*/React.createElement("code", null, "uvicorn app.main:app --reload"), " dentro de la carpeta ", /*#__PURE__*/React.createElement("code", null, "backend"), ".")), /*#__PURE__*/React.createElement("div", {
+    className: "max-w-7xl mx-auto px-4 sm:px-6 py-6 space-y-6"
+  }, /*#__PURE__*/React.createElement("div", {
+    className: "grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4"
+  }, /*#__PURE__*/React.createElement(KpiCard, {
+    titulo: "Total invertido (actual)",
+    valor: fmtUsd(resumen.total_invertido_actual_usdt),
+    sub: "Costo de lo que aún posees",
+    icono: /*#__PURE__*/React.createElement(Icon.wallet, {
+      width: 16,
+      height: 16
+    })
+  }), /*#__PURE__*/React.createElement(KpiCard, {
+    titulo: "Valor actual del portafolio",
+    valor: fmtUsd(resumen.valor_actual_portafolio_usdt),
+    sub: `${resumen.cantidad_monedas || 0} monedas activas`,
+    icono: /*#__PURE__*/React.createElement(Icon.coins, {
+      width: 16,
+      height: 16
+    })
+  }), /*#__PURE__*/React.createElement(KpiCard, {
+    titulo: "Ganancia/Pérdida total",
+    valor: fmtUsd(pnlTotal),
+    tono: pnlTotal >= 0 ? "positivo" : "negativo",
+    sub: "Realizada + no realizada",
+    icono: pnlTotal >= 0 ? /*#__PURE__*/React.createElement(Icon.up, {
+      width: 16,
+      height: 16
+    }) : /*#__PURE__*/React.createElement(Icon.down, {
+      width: 16,
+      height: 16
+    })
+  }), /*#__PURE__*/React.createElement(KpiCard, {
+    titulo: "Ganancia realizada",
+    valor: fmtUsd(resumen.pnl_realizado_usdt),
+    tono: (resumen.pnl_realizado_usdt || 0) >= 0 ? "positivo" : "negativo",
+    sub: "Ya materializada en ventas",
+    icono: /*#__PURE__*/React.createElement(Icon.chart, {
+      width: 16,
+      height: 16
+    })
+  })), portafolio.alertas_datos_incompletos && portafolio.alertas_datos_incompletos.length > 0 && /*#__PURE__*/React.createElement("div", {
+    className: "bg-amber-500/10 border border-amber-500/30 text-amber-300 text-sm rounded-lg p-3"
+  }, "⚠️ Estas monedas tienen más ventas/retiros que compras/depósitos registrados, revisa su historial: ", /*#__PURE__*/React.createElement("b", null, portafolio.alertas_datos_incompletos.join(", "))), /*#__PURE__*/React.createElement("div", {
+    className: "flex gap-2 border-b border-[#1e2740] overflow-x-auto hide-scrollbar"
+  }, [["portafolio", "Portafolio"], ["graficos", "Gráficos"], ["historial", "Historial"], ["bicicleta", "Bicicleta"]].map(([key, label]) => /*#__PURE__*/React.createElement("button", {
+    key: key,
+    onClick: () => setTab(key),
+    className: cls("px-4 py-2 text-sm font-medium border-b-2 -mb-px transition whitespace-nowrap", tab === key ? "border-indigo-500 text-white" : "border-transparent text-slate-500 hover:text-slate-300")
+  }, label))), tab === "portafolio" && /*#__PURE__*/React.createElement("div", {
+    className: "bg-[#131a2a] border border-[#1e2740] rounded-2xl p-4 sm:p-5"
+  }, /*#__PURE__*/React.createElement("h2", {
+    className: "font-semibold mb-4"
+  }, "Detalle por moneda"), /*#__PURE__*/React.createElement(TablaMonedas, {
+    monedas: portafolio.monedas,
+    onSeleccionar: () => {}
+  })), tab === "graficos" && /*#__PURE__*/React.createElement("div", {
+    className: "space-y-6"
+  }, /*#__PURE__*/React.createElement("div", {
+    className: "grid grid-cols-1 lg:grid-cols-2 gap-6"
+  }, /*#__PURE__*/React.createElement("div", {
+    className: "bg-[#131a2a] border border-[#1e2740] rounded-2xl p-4 sm:p-5"
+  }, /*#__PURE__*/React.createElement("div", {
+    className: "flex items-center justify-between mb-2"
+  }, /*#__PURE__*/React.createElement("h2", {
+    className: "font-semibold"
+  }, "Ganancia/Pérdida diaria (todas las monedas)"), /*#__PURE__*/React.createElement("select", {
+    value: diasGrafico,
+    onChange: e => setDiasGrafico(Number(e.target.value)),
+    className: "bg-[#0d1320] border border-[#243050] rounded-lg text-sm px-2 py-1"
+  }, /*#__PURE__*/React.createElement("option", {
+    value: 7
+  }, "7 días"), /*#__PURE__*/React.createElement("option", {
+    value: 30
+  }, "30 días"), /*#__PURE__*/React.createElement("option", {
+    value: 90
+  }, "90 días"), /*#__PURE__*/React.createElement("option", {
+    value: 182
+  }, "6 meses"))), /*#__PURE__*/React.createElement(GraficoPnlDiario, {
+    data: pnlDiario
+  })), /*#__PURE__*/React.createElement("div", {
+    className: "bg-[#131a2a] border border-[#1e2740] rounded-2xl p-4 sm:p-5"
+  }, /*#__PURE__*/React.createElement("h2", {
+    className: "font-semibold mb-2"
+  }, "Distribución del portafolio"), /*#__PURE__*/React.createElement(GraficoDistribucion, {
+    monedas: portafolio.monedas
+  }))), /*#__PURE__*/React.createElement(GraficoReporteFechas, null)), tab === "historial" && /*#__PURE__*/React.createElement("div", {
+    className: "bg-[#131a2a] border border-[#1e2740] rounded-2xl p-4 sm:p-5"
+  }, /*#__PURE__*/React.createElement("h2", {
+    className: "font-semibold mb-4"
+  }, "Historial de operaciones"), /*#__PURE__*/React.createElement(Historial, {
+    operaciones: operaciones,
+    onBorrar: borrarOperacion
+  })), tab === "bicicleta" && /*#__PURE__*/React.createElement("div", {
+    className: "space-y-6"
+  }, /*#__PURE__*/React.createElement("div", {
+    className: "grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4"
+  }, /*#__PURE__*/React.createElement(KpiCard, {
+    titulo: "Total comprado (Bs)",
+    valor: fmtBs(bicicleta.resumen.total_compra),
+    icono: /*#__PURE__*/React.createElement(Icon.wallet, {
+      width: 16,
+      height: 16
+    })
+  }), /*#__PURE__*/React.createElement(KpiCard, {
+    titulo: "Total vendido (Bs)",
+    valor: fmtBs(bicicleta.resumen.total_venta),
+    icono: /*#__PURE__*/React.createElement(Icon.coins, {
+      width: 16,
+      height: 16
+    })
+  }), /*#__PURE__*/React.createElement(KpiCard, {
+    titulo: "Ganancia total (Bs)",
+    valor: fmtBs(bicicleta.resumen.total_ganancia),
+    tono: (bicicleta.resumen.total_ganancia || 0) >= 0 ? "positivo" : "negativo",
+    icono: (bicicleta.resumen.total_ganancia || 0) >= 0 ? /*#__PURE__*/React.createElement(Icon.up, {
+      width: 16,
+      height: 16
+    }) : /*#__PURE__*/React.createElement(Icon.down, {
+      width: 16,
+      height: 16
+    })
+  }), /*#__PURE__*/React.createElement(KpiCard, {
+    titulo: "Ganancia total ($)",
+    valor: fmtUsdVE(bicicleta.resumen.total_ganancia_usd),
+    tono: (bicicleta.resumen.total_ganancia_usd || 0) >= 0 ? "positivo" : "negativo",
+    sub: `${bicicleta.resumen.cantidad_operaciones || 0} operaciones`,
+    icono: /*#__PURE__*/React.createElement(Icon.chart, {
+      width: 16,
+      height: 16
+    })
+  })), /*#__PURE__*/React.createElement("div", {
+    className: "bg-[#131a2a] border border-[#1e2740] rounded-2xl p-4 sm:p-5"
+  }, /*#__PURE__*/React.createElement("h2", {
+    className: "font-semibold mb-4"
+  }, "Operaciones de Bicicleta"), /*#__PURE__*/React.createElement(TablaBicicleta, {
+    operaciones: bicicleta.operaciones,
+    onBorrar: borrarBicicleta
+  })))), /*#__PURE__*/React.createElement(ModalOperacion, {
+    abierto: modalOp,
+    onClose: () => setModalOp(false),
+    onGuardado: cargarTodo
+  }), /*#__PURE__*/React.createElement(ModalImportar, {
+    abierto: modalImport,
+    onClose: () => setModalImport(false),
+    onImportado: cargarTodo
+  }), /*#__PURE__*/React.createElement(ModalBicicleta, {
+    abierto: modalBici,
+    onClose: () => setModalBici(false),
+    onGuardado: cargarBicicleta
+  }));
+}
+ReactDOM.createRoot(document.getElementById("root")).render(/*#__PURE__*/React.createElement(App, null));
+</script>
+</body>
+</html>
